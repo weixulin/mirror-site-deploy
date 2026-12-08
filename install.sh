@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -e
 
-# 颜色定义
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
@@ -12,13 +11,11 @@ echo -e "${CYAN}======================================================${NC}"
 echo -e "${CYAN}   Reality 回落伪装站 (开源镜像分发站) 一键交互部署   ${NC}"
 echo -e "${CYAN}======================================================${NC}"
 
-# 1. 权限检查
 if [ "$(id -u)" -ne 0 ]; then
     echo -e "${RED}[错误] 请使用 root 用户运行此脚本！${NC}"
     exit 1
 fi
 
-# 2. 交互式收集参数
 while true; do
     read -rp "1. 请输入用于伪装的域名 (需已解析到本机公网IP, 如 hk.example.com): " DOMAIN
     [ -n "$DOMAIN" ] && break
@@ -52,7 +49,6 @@ echo -e "  回落地址 : ${CYAN}127.0.0.1:${LOCAL_PORT}${NC}"
 echo -e "  证书模式 : ${CYAN}$([ "$CERT_MODE" = "2" ] && echo "Cloudflare DNS API" || echo "HTTP-01 (80端口)")${NC}"
 read -rp "按回车键开始安装，或按 Ctrl+C 取消..."
 
-# 3. 安装基础依赖与 Caddy
 echo -e "\n${GREEN}[1/5] 安装基础依赖与 Caddy Web 服务器...${NC}"
 apt-get update -y
 apt-get install -y curl wget tar socat cron debian-keyring debian-archive-keyring apt-transport-https
@@ -64,9 +60,9 @@ if ! command -v caddy >/dev/null 2>&1; then
     apt-get install -y caddy
 fi
 
-# 4. 安装 acme.sh 并签发证书
 echo -e "\n${GREEN}[2/5] 安装 acme.sh 并签发 SSL 证书...${NC}"
 mkdir -p /etc/ssl/mycert /var/www/mirror/files
+chmod 755 /etc/ssl/mycert
 
 if [ ! -f "$HOME/.acme.sh/acme.sh" ]; then
     curl -s https://get.acme.sh | sh -s email="$EMAIL"
@@ -85,9 +81,10 @@ fi
 "$ACME" --install-cert -d "$DOMAIN" \
     --key-file       /etc/ssl/mycert/privkey.key \
     --fullchain-file /etc/ssl/mycert/fullchain.cer \
-    --reloadcmd      "systemctl reload caddy"
+    --reloadcmd      "chmod 644 /etc/ssl/mycert/privkey.key && systemctl reload caddy || systemctl start caddy || true"
 
-# 5. 部署前端页面
+chmod 644 /etc/ssl/mycert/fullchain.cer /etc/ssl/mycert/privkey.key
+
 echo -e "\n${GREEN}[3/5] 生成开源镜像分发站前端页面...${NC}"
 cat << 'EOF' > /var/www/mirror/index.html
 <!DOCTYPE html>
@@ -245,7 +242,7 @@ cat << 'EOF' > /var/www/mirror/index.html
 </body>
 </html>
 EOF
-# 6. 生成同步脚本并执行首次拉取
+
 echo -e "\n${GREEN}[4/5] 创建自动同步脚本并拉取首批开源包...${NC}"
 cat << 'EOF' > /usr/local/bin/sync-mirror.sh
 #!/usr/bin/env bash
@@ -303,18 +300,17 @@ EOF
 chmod +x /usr/local/bin/sync-mirror.sh
 /usr/local/bin/sync-mirror.sh
 
-# 7. 配置 Caddy 与定时任务
 echo -e "\n${GREEN}[5/5] 配置 Caddy Web 服务与每周自动更新定时任务...${NC}"
 cat << EOF > /etc/caddy/Caddyfile
 {
-    auto_https disable_redirects
+    auto_https off
 }
 
 https://${DOMAIN}:${LOCAL_PORT} {
     bind 127.0.0.1
     tls /etc/ssl/mycert/fullchain.cer /etc/ssl/mycert/privkey.key
     root * /var/www/mirror
-    
+
     file_server /files/* {
         browse
     }
@@ -325,7 +321,6 @@ EOF
 systemctl enable caddy
 systemctl restart caddy
 
-# 添加每周日凌晨 03:15 定时同步任务（去重添加）
 (crontab -l 2>/dev/null | grep -v "sync-mirror.sh"; echo "15 3 * * 0 /usr/local/bin/sync-mirror.sh >> /var/log/mirror-sync.log 2>&1") | crontab -
 
 echo -e "\n${CYAN}======================================================${NC}"
